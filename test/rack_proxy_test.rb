@@ -416,6 +416,57 @@ class RackProxyTest < Test::Unit::TestCase
     end
   end
 
+  def test_body_is_forwarded_for_methods_that_usually_have_none
+    echo = lambda do |client|
+      body = client.wait_readable(1) ? client.readpartial(1024) : ""
+      client.write "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}"
+    end
+
+    %w[GET DELETE OPTIONS].product([true, false]).each do |method, streaming|
+      ProxyTestServer.with_raw_backend(echo) do |backend|
+        env = Rack::MockRequest.env_for("/", method: method, input: "hello=world")
+        env["CONTENT_LENGTH"] = "11"
+
+        status, _headers, response = Rack::Proxy.new(backend: backend, streaming: streaming).call(env)
+        body = +""
+        response.each { |chunk| body << chunk }
+
+        assert_equal 200, status.to_i
+        assert_equal "hello=world", body, "#{method}, streaming: #{streaming}"
+      end
+    end
+  end
+
+  def test_chunked_body_is_forwarded_for_methods_that_usually_have_none
+    echo = lambda do |client|
+      body = +""
+      body << client.readpartial(1024) while !body.end_with?("0\r\n\r\n") && client.wait_readable(1)
+      client.write "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}"
+    end
+
+    ProxyTestServer.with_raw_backend(echo) do |backend|
+      env = Rack::MockRequest.env_for("/", method: "DELETE", input: "hello=world")
+      env.delete("CONTENT_LENGTH")
+      env["HTTP_TRANSFER_ENCODING"] = "chunked"
+
+      _status, _headers, response = Rack::Proxy.new(backend: backend, streaming: false).call(env)
+      assert_match(/hello=world/, response.join)
+    end
+  end
+
+  def test_get_without_body_has_no_framing_headers
+    [nil, "0"].each do |content_length|
+      with_webrick_proxy(streaming: false, logger: sink = +"") do |port, proxy|
+        proxy.host = "127.0.0.1:#{port}"
+        proxy.call(Rack::MockRequest.env_for("/", input: "").merge("CONTENT_LENGTH" => content_length))
+
+        sent = sink[/^<- .*/]
+        assert_match(/GET \/ HTTP/, sent)
+        assert_no_match(/transfer-encoding|content-length/i, sent)
+      end
+    end
+  end
+
   # A backend replying with a malformed status line must become a 502, not a
   # raised Net::HTTPBadResponse (which subclasses StandardError directly, NOT
   # Net::ProtocolError — easy to get wrong in BACKEND_ERRORS).
