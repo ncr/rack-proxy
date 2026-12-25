@@ -6,7 +6,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- Request bodies of `DELETE`, `GET` and `OPTIONS` requests are forwarded. They
+  were dropped without an error, so the backend saw an empty request. (#8)
 
 ## [2.0.2] - 2026-11-19
 

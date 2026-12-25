@@ -277,7 +277,7 @@ module Rack
 
         # Rack supplies decoded input. Generate framing for this hop instead
         # of forwarding the client's Transfer-Encoding or guessing a zero size.
-        if target_request.request_body_permitted? && source_request.body
+        if source_request.body && (target_request.request_body_permitted? || request_body_sent?(source_request))
           input = source_request.body
           input.rewind if input.respond_to?(:rewind)
           if (length = source_request.content_length)
@@ -374,6 +374,13 @@ module Rack
     end
 
     private
+
+    # Net::HTTP declares GET, DELETE and OPTIONS as methods without a body, but
+    # clients may send one (Elasticsearch searches, bulk deletes), and it has to
+    # reach the backend. For these methods only forward a body that is there.
+    def request_body_sent?(request)
+      !request.content_length.to_i.zero? || request.env.key?("HTTP_TRANSFER_ENCODING")
+    end
 
     def response_body_permitted?(request, code)
       request.response_body_permitted? && !Rack::Utils::STATUS_WITH_NO_ENTITY_BODY[code] && code != 205
